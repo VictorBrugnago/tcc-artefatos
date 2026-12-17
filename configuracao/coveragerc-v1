@@ -1,0 +1,20 @@
+# coveragerc-v1 · experimento F1–F3 · não alterar; mudanças geram coveragerc-v2 e um desvio registrado no diário
+# Uso: COVERAGE_CORE=ctrace, COVERAGE_FILE=<diretório da rodada>/.coverage
+#      python -m coverage run --rcfile=docs/experimento-ia/evidencias/config/coveragerc-v1 -m pytest <seletor>
+[run]
+branch = True
+source =
+    src
+    api
+relative_files = True
+parallel = False
+
+[report]
+precision = 2
+show_missing = True
+skip_covered = False
+skip_empty = False
+
+[json]
+pretty_print = True
+show_contexts = False

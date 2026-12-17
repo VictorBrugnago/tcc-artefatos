@@ -1,0 +1,419 @@
+diff --git a/test/core/test_code_change_analyzer.py b/test/core/test_code_change_analyzer.py
+index e6e0905..0e2c332 100644
+--- a/test/core/test_code_change_analyzer.py
++++ b/test/core/test_code_change_analyzer.py
+@@ -55,7 +55,12 @@ class TestCodeChangeAnalyzer:
+         analyzer = CodeChangeAnalyzer("testuser", mock_github_client)
+         await analyzer.analyze({"user/repo-a", "user/empty"}, {"user/empty"})
+ 
+-        assert mock_github_client.query_rest.call_count == 1
++        # Revisado na F3 (D08): so contava chamadas; agora verifica QUAL repositorio foi
++        # consultado (o ativo sim, o vazio nao).
++        urls = [c.args[0] for c in mock_github_client.query_rest.call_args_list]
++        assert len(urls) == 1
++        assert "user/repo-a" in urls[0]
++        assert "user/empty" not in urls[0]
+ 
+     async def test_cached_result(self, mock_github_client):
+         """Second call returns cached result without new API calls."""
+@@ -87,8 +92,9 @@ class TestCodeChangeAnalyzer:
+         analyzer = CodeChangeAnalyzer("testuser", mock_github_client)
+         await analyzer.analyze({"user/repo-a"}, set())
+ 
+-        assert analyzer.contributions_percentage is not None
+-        assert "%" in analyzer.contributions_percentage
++        # Revisado na F3 (D07): so conferia not None e "%" in; o esperado e 50,00%
++        # (usuario 100 de 200 alteracoes).
++        assert analyzer.contributions_percentage == "50.00%"
+ 
+     async def test_no_repos(self, mock_github_client):
+         """Empty repos set returns zero lines."""
+diff --git a/test/core/test_commit_schedule_collector.py b/test/core/test_commit_schedule_collector.py
+index 30b34d1..35bdad9 100644
+--- a/test/core/test_commit_schedule_collector.py
++++ b/test/core/test_commit_schedule_collector.py
+@@ -21,10 +21,21 @@ class TestCommitScheduleCollector:
+             },
+         }
+ 
+-    async def test_fetch_weekly_schedule(self, mock_environment, mock_github_client):
++    async def test_fetch_weekly_schedule(self, mock_environment, mock_github_client, monkeypatch):
+         """Commits from the current week are collected."""
+-        now = datetime.now(timezone.utc)
+-        ts = now.isoformat()
++        # Revisado na F3 (D10): len >= 0 era sempre verdadeiro e o relogio era real;
++        # agora o relogio do modulo e fixo (quarta, 2026-03-11 12:00 UTC) e o resultado e exato.
++        monkeypatch.setattr(
++            "src.core.commit_schedule_collector.datetime",
++            type("FrozenDatetime", (datetime,), {
++                "now": classmethod(
++                    lambda cls, tz=None: datetime(
++                        2026, 3, 11, 12, 0, tzinfo=timezone.utc
++                    ).astimezone(tz)
++                ),
++            }),
++        )
++        ts = "2026-03-11T12:00:00+00:00"
+         mock_github_client.query_rest.side_effect = [
+             {"private": False},
+             [self._commit_payload("abc1234" * 6, "feat: test", ts)],
+@@ -34,12 +45,26 @@ class TestCommitScheduleCollector:
+             repos={"user/repo-a"}, username="testuser", timezone_name="UTC",
+         )
+ 
+-        assert len(result) >= 0
++        assert len(result) == 1
++        assert result[0]["repo"] == "user/repo-a"
++        assert result[0]["description"] == "feat: test"
+ 
+-    async def test_private_repo_hides_message(self, mock_environment, mock_github_client):
++    async def test_private_repo_hides_message(self, mock_environment, mock_github_client, monkeypatch):
+         """Private repo commits are masked when private masking is enabled."""
+-        now = datetime.now(timezone.utc)
+-        ts = now.isoformat()
++        # Revisado na F3 (D03): o assert ficava dentro de for/if (podia nao executar) e so
++        # conferia a descricao; agora exige lista nao vazia e repositorio, sha e descricao
++        # mascarados (decisao do pesquisador), com relogio fixo.
++        monkeypatch.setattr(
++            "src.core.commit_schedule_collector.datetime",
++            type("FrozenDatetime", (datetime,), {
++                "now": classmethod(
++                    lambda cls, tz=None: datetime(
++                        2026, 3, 11, 12, 0, tzinfo=timezone.utc
++                    ).astimezone(tz)
++                ),
++            }),
++        )
++        ts = "2026-03-11T12:00:00+00:00"
+         sha = "a" * 40
+         mock_environment.filter.mask_private_repos = True
+         mock_github_client.query_rest.side_effect = [
+@@ -51,9 +76,12 @@ class TestCommitScheduleCollector:
+             repos={"user/private-repo"}, username="testuser", timezone_name="UTC",
+         )
+ 
+-        for entry in result:
+-            if entry["is_private"]:
+-                assert entry["description"] == "Private commit"
++        assert len(result) == 1
++        entry = result[0]
++        assert entry["is_private"] is True
++        assert entry["description"] == "Private commit"
++        assert entry["repo"] == "testuser/private-repo"
++        assert entry["sha"] == "private"
+ 
+     async def test_cached_schedule(self, mock_environment, mock_github_client):
+         """Second call with same params returns cached result."""
+@@ -69,18 +97,38 @@ class TestCommitScheduleCollector:
+             repos={"user/repo-a"}, username="testuser", timezone_name="UTC",
+         )
+         assert first == second
++        # Revisado na F3 (D11): [] == [] passava mesmo sem cache; agora a segunda chamada
++        # nao pode consultar a API (1 consulta de visibilidade + 1 de commits).
++        assert mock_github_client.query_rest.call_count == 2
+ 
+-    async def test_invalid_timezone_fallback(self, mock_environment, mock_github_client):
++    async def test_invalid_timezone_fallback(self, mock_environment, mock_github_client, monkeypatch):
+         """Invalid timezone falls back to UTC without error."""
++        # Revisado na F3 (D12): so conferia isinstance(list) com dados vazios; agora, com
++        # relogio fixo e um commit (2026-03-09 01:00 UTC, dentro da semana so em UTC),
++        # exige o fallback para UTC: janela iniciando em 00:00 UTC e o commit coletado.
++        # Fonte: decisao do pesquisador.
++        monkeypatch.setattr(
++            "src.core.commit_schedule_collector.datetime",
++            type("FrozenDatetime", (datetime,), {
++                "now": classmethod(
++                    lambda cls, tz=None: datetime(
++                        2026, 3, 11, 12, 0, tzinfo=timezone.utc
++                    ).astimezone(tz)
++                ),
++            }),
++        )
++        ts = "2026-03-09T01:00:00+00:00"
+         mock_github_client.query_rest.side_effect = [
+             {"private": False},
+-            [],
++            [self._commit_payload("c" * 40, "feat: utc", ts)],
+         ]
+         collector = CommitScheduleCollector(mock_environment, mock_github_client)
+         result = await collector.fetch_weekly_schedule(
+             repos={"user/repo-a"}, username="testuser", timezone_name="Invalid/Zone",
+         )
+-        assert isinstance(result, list)
++        params = mock_github_client.query_rest.call_args_list[1].kwargs["params"]
++        assert params["since"] == "2026-03-09T00:00:00+00:00"
++        assert [e["timestamp"] for e in result] == [ts]
+ 
+     async def test_api_error_handled(self, mock_environment, mock_github_client):
+         """API errors for a repo do not crash the collector."""
+@@ -89,7 +137,8 @@ class TestCommitScheduleCollector:
+         result = await collector.fetch_weekly_schedule(
+             repos={"user/repo-a"}, username="testuser", timezone_name="UTC",
+         )
+-        assert isinstance(result, list)
++        # Revisado na F3 (D13): so conferia isinstance(list); o esperado e lista vazia.
++        assert result == []
+ 
+     async def test_empty_repos(self, mock_environment, mock_github_client):
+         """Empty repos set returns empty list."""
+@@ -99,11 +148,23 @@ class TestCommitScheduleCollector:
+         )
+         assert result == []
+ 
+-    async def test_commits_sorted_by_timestamp(self, mock_environment, mock_github_client):
++    async def test_commits_sorted_by_timestamp(self, mock_environment, mock_github_client, monkeypatch):
+         """Entries are sorted by timestamp."""
+-        now = datetime.now(timezone.utc)
+-        ts1 = (now - timedelta(hours=2)).isoformat()
+-        ts2 = now.isoformat()
++        # Revisado na F3 (D09): o assert ficava dentro de if len >= 2 (podia nao executar)
++        # e o relogio era real; agora o relogio e fixo, os timestamps sao fixos e a ordem
++        # exata e afirmada (o payload chega em ordem inversa).
++        monkeypatch.setattr(
++            "src.core.commit_schedule_collector.datetime",
++            type("FrozenDatetime", (datetime,), {
++                "now": classmethod(
++                    lambda cls, tz=None: datetime(
++                        2026, 3, 11, 12, 0, tzinfo=timezone.utc
++                    ).astimezone(tz)
++                ),
++            }),
++        )
++        ts1 = "2026-03-11T10:00:00+00:00"
++        ts2 = "2026-03-11T12:00:00+00:00"
+         mock_github_client.query_rest.side_effect = [
+             {"private": False},
+             [
+@@ -116,5 +177,4 @@ class TestCommitScheduleCollector:
+             repos={"user/repo-a"}, username="testuser", timezone_name="UTC",
+         )
+ 
+-        if len(result) >= 2:
+-            assert result[0]["timestamp"] <= result[1]["timestamp"]
++        assert [e["timestamp"] for e in result] == [ts1, ts2]
+diff --git a/test/core/test_contribution_tracker.py b/test/core/test_contribution_tracker.py
+index 39a43c7..bbdfe94 100644
+--- a/test/core/test_contribution_tracker.py
++++ b/test/core/test_contribution_tracker.py
+@@ -106,9 +106,15 @@ class TestContributionTracker:
+         assert tracker.longest_streak == 0
+         assert tracker.current_streak_range == "No streak"
+ 
+-    async def test_recent_contributions(self, mock_github_client):
++    async def test_recent_contributions(self, mock_github_client, monkeypatch):
+         """get_recent_contributions returns last 10 days of counts."""
+-        today = date.today()
++        # Revisado na F3 (D06): so conferia len == 10 e o relogio era real; agora a data
++        # do modulo e fixa e a lista exata (10 dias mais recentes, o mais recente por ultimo).
++        today = date(2026, 3, 11)
++        monkeypatch.setattr(
++            "src.core.contribution_tracker.date",
++            type("FrozenDate", (date,), {"today": classmethod(lambda cls: today)}),
++        )
+         days = [
+             {"date": (today - timedelta(days=i)).strftime("%Y-%m-%d"), "contributionCount": i}
+             for i in range(15, -1, -1)
+@@ -121,7 +127,7 @@ class TestContributionTracker:
+         await tracker.fetch_contribution_calendar()
+         recent = tracker.get_recent_contributions()
+ 
+-        assert len(recent) == 10
++        assert recent == [9, 8, 7, 6, 5, 4, 3, 2, 1, 0]
+ 
+     async def test_empty_calendar(self, mock_github_client):
+         """Handles empty years list gracefully."""
+diff --git a/test/core/test_engagement_collector.py b/test/core/test_engagement_collector.py
+index 6217af4..d4b0afa 100644
+--- a/test/core/test_engagement_collector.py
++++ b/test/core/test_engagement_collector.py
+@@ -61,7 +61,9 @@ class TestEngagementCollector:
+         collector = EngagementCollector(mock_environment, mock_github_client)
+         count = await collector.fetch_pull_requests({"user/repo-a", "user/repo-b"})
+ 
+-        assert count >= 0
++        # Revisado na F3 (D04): count >= 0 era sempre verdadeiro; o esperado e 1
++        # (um repositorio falha, o outro devolve 1 PR).
++        assert count == 1
+ 
+     async def test_empty_repos(self, mock_environment, mock_github_client):
+         """Empty repo set returns zero."""
+diff --git a/test/core/test_repo_stats_collector.py b/test/core/test_repo_stats_collector.py
+index 3104b5e..01c4ebe 100644
+--- a/test/core/test_repo_stats_collector.py
++++ b/test/core/test_repo_stats_collector.py
+@@ -96,14 +96,20 @@ class TestRepoStatsCollector:
+ 
+     async def test_language_proportions(self, mock_environment, mock_github_client):
+         """Language proportions are calculated as percentages."""
+-        mock_github_client.query.return_value = self._graphql_response([
++        # Revisado na F3 (D14): o helper nomeava as duas linguagens "Python" (uma so
++        # linguagem efetiva, 100% por qualquer formula). A entrada minima que distingue o
++        # requisito tem duas linguagens diferentes: Python 8000 e JavaScript 2000 (80/20).
++        resp = self._graphql_response([
+             ("user/repo-a", 0, 0, 8000),
+             ("user/repo-b", 0, 0, 2000),
+         ])
++        resp["data"]["viewer"]["repositories"]["nodes"][1]["languages"]["edges"][0]["node"]["name"] = "JavaScript"
++        mock_github_client.query.return_value = resp
+         collector = RepoStatsCollector(mock_environment, mock_github_client)
+         await collector.collect()
+ 
+-        assert collector.languages["Python"]["prop"] == pytest.approx(100.0, rel=0.01)
++        assert collector.languages["Python"]["prop"] == pytest.approx(80.0)
++        assert collector.languages["JavaScript"]["prop"] == pytest.approx(20.0)
+ 
+     async def test_empty_response(self, mock_environment, mock_github_client):
+         """Handles empty GraphQL response gracefully."""
+diff --git a/test/core/test_traffic_collector.py b/test/core/test_traffic_collector.py
+index c56d891..7c6b29e 100644
+--- a/test/core/test_traffic_collector.py
++++ b/test/core/test_traffic_collector.py
+@@ -21,25 +21,37 @@ class TestTrafficCollector:
+ 
+     async def test_fetch_views(self, mock_environment, mock_github_client):
+         """Views are summed from traffic API responses."""
+-        yesterday = (date.today() - timedelta(1)).strftime("%Y-%m-%d")
++        # Revisado na F3 (D01): o mock de set_views nao acumulava e o teste so conferia
++        # views >= 0; agora set_views emula TrafficStats.set_views (repo_views += n),
++        # o timestamp e fixo (sem relogio) e o total e exato.
++        traffic = mock_environment.traffic
++        traffic.set_views.side_effect = lambda n: setattr(
++            traffic, "repo_views", traffic.repo_views + n
++        )
+         mock_github_client.query_rest.return_value = self._traffic_response(
+-            "views", [(f"{yesterday}T00:00:00Z", 50)],
++            "views", [("2020-01-01T00:00:00Z", 50)],
+         )
+         collector = TrafficCollector(mock_environment, mock_github_client)
+         views = await collector.fetch_views({"user/repo-a"})
+ 
+-        assert views >= 0
++        assert views == 50
+ 
+     async def test_fetch_clones(self, mock_environment, mock_github_client):
+         """Clones are summed from traffic API responses."""
+-        yesterday = (date.today() - timedelta(1)).strftime("%Y-%m-%d")
++        # Revisado na F3 (D02): o mock de set_clones nao acumulava e o teste so conferia
++        # clones >= 0; agora set_clones emula TrafficStats.set_clones (repo_clones += n),
++        # o timestamp e fixo (sem relogio) e o total e exato.
++        traffic = mock_environment.traffic
++        traffic.set_clones.side_effect = lambda n: setattr(
++            traffic, "repo_clones", traffic.repo_clones + n
++        )
+         mock_github_client.query_rest.return_value = self._traffic_response(
+-            "clones", [(f"{yesterday}T00:00:00Z", 10)],
++            "clones", [("2020-01-01T00:00:00Z", 10)],
+         )
+         collector = TrafficCollector(mock_environment, mock_github_client)
+         clones = await collector.fetch_clones({"user/repo-a"})
+ 
+-        assert clones >= 0
++        assert clones == 10
+ 
+     async def test_cached_views(self, mock_environment, mock_github_client):
+         """Second call returns cached result."""
+@@ -64,11 +76,17 @@ class TestTrafficCollector:
+ 
+     async def test_api_failure_handled(self, mock_environment, mock_github_client):
+         """API errors for a repo do not crash collection."""
++        # Revisado na F3 (D05): o teste so conferia views >= 0 e o mock de set_views nao
++        # acumulava; agora set_views emula TrafficStats.set_views e nada coletado = 0.
++        traffic = mock_environment.traffic
++        traffic.set_views.side_effect = lambda n: setattr(
++            traffic, "repo_views", traffic.repo_views + n
++        )
+         mock_github_client.query_rest.side_effect = Exception("forbidden")
+         collector = TrafficCollector(mock_environment, mock_github_client)
+         views = await collector.fetch_views({"user/repo-a"})
+ 
+-        assert views >= 0
++        assert views == 0
+ 
+     async def test_multiple_repos(self, mock_environment, mock_github_client):
+         """Traffic is aggregated across multiple repos."""
+diff --git a/test/test_core_config.py b/test/test_core_config.py
+index 0f32245..56689ac 100644
+--- a/test/test_core_config.py
++++ b/test/test_core_config.py
+@@ -31,11 +31,17 @@ class TestConfig:
+     Tests for the Config class.
+     """
+ 
+-    def test_themes_configuration(self):
++    def test_themes_configuration(self, monkeypatch, tmp_path):
+         """
+         Tests that theme configurations are correctly defined.
+         """
+-        config = Config()
++        # Revisado na F3 (D18): o teste dependia da variavel ENABLED_THEMES e do config.yml
++        # do diretorio de execucao (falhava com ENABLED_THEMES=nord, saida correta).
++        # Agora isola o ambiente: sem a variavel e com um config.yml proprio em tmp_path.
++        monkeypatch.delenv("ENABLED_THEMES", raising=False)
++        config_path = tmp_path / "config.yml"
++        config_path.write_text("themes:\n  enabled:\n    - light\n    - dark\n", encoding="utf-8")
++        config = Config(config_path=str(config_path))
+         themes = config.THEMES
+         assert "light" in themes
+         assert "dark" in themes
+diff --git a/test/test_core_environment.py b/test/test_core_environment.py
+index 2c4e120..9580b59 100644
+--- a/test/test_core_environment.py
++++ b/test/test_core_environment.py
+@@ -49,7 +49,8 @@ class TestEnvironment:
+                     "timezone": "UTC",
+                     "stats_generation": {
+                         "include_forked_repos": "true",
+-                        "exclude_private_repos": "false",
++                        "exclude_private_repos": "true",
++                        "exclude_archive_repos": "false",
+                     },
+                 },
+                 sort_keys=False,
+@@ -63,8 +64,13 @@ class TestEnvironment:
+             config_path=str(config_path),
+         )
+         
++        # Revisado na F3 (D16): exclude_private_repos "false" coincidia com o padrao (False)
++        # e nao distinguia a leitura da chave. A entrada minima usa valores diferentes do
++        # padrao: "true" para exclude_private_repos (padrao False) e "false" para
++        # exclude_archive_repos (padrao True).
+         assert env.filter.include_forked_repos is True
+-        assert env.filter.exclude_private_repos is False
++        assert env.filter.exclude_private_repos is True
++        assert env.filter.exclude_archive_repos is False
+ 
+     def test_validate_date(self):
+         """
+@@ -81,7 +87,7 @@ class TestEnvironment:
+         config_path.write_text(
+             yaml.safe_dump(
+                 {
+-                    "timezone": "UTC",
++                    "timezone": "America/Sao_Paulo",
+                     "stats_generation": ["invalid"],
+                 },
+                 sort_keys=False,
+@@ -95,4 +101,6 @@ class TestEnvironment:
+             config_path=str(config_path),
+         )
+ 
+-        assert env.timezone == "UTC"
++        # Revisado na F3 (D17): "UTC" coincidia com o padrao, entao um Environment que
++        # ignorasse o config passava. A entrada minima usa um fuso diferente do padrao.
++        assert env.timezone == "America/Sao_Paulo"
+diff --git a/test/test_presentation.py b/test/test_presentation.py
+index 2acda6a..7f69da9 100644
+--- a/test/test_presentation.py
++++ b/test/test_presentation.py
+@@ -37,6 +37,11 @@ class TestStatsFormatter:
+         assert 'fill="#f1e05a"' in svg
+         assert '<rect' in svg
+         assert 'width="227.50"' in svg
++        # Revisado na F3 (D15): a posicao x das barras nao era verificada (barras
++        # sobrepostas passavam); agora cada barra comeca onde a anterior termina.
++        assert svg.count('<rect') == 2
++        assert 'x="0.00"' in svg
++        assert 'x="227.50"' in svg
+ 
+     def test_format_language_progress_custom_width(self):
+         """

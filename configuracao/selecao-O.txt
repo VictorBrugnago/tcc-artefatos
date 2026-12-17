@@ -1,0 +1,4 @@
+# Seletor de O (58 testes unitários) — fixado na F1-T3/T4
+test/core test/test_core_config.py test/test_core_environment.py test/test_presentation.py
+# Seletor de I (33 testes de integração em processo, fora das comparações principais)
+test/api
