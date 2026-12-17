@@ -48,6 +48,7 @@ O código do git-statistics **não** está neste repositório. O experimento uso
 | | `manifesto-testes.csv` | Testes de O e o mapeamento de O para R | F1 e F3 |
 | | `metricas.csv` | Medições de cobertura | F1 a F3 |
 | | `deteccao-defeitos.csv` | Resultado de cada mutante nas suítes O, O + N, R e R + N | F2 e F3 |
+| `folheto/` | `folheto-repositorio.pdf`, `folheto-repositorio.png` | Folheto de apresentação do repositório (Apêndice B do TCC) | |
 
 ## Como reaplicar
 
